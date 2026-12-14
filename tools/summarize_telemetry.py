@@ -2,6 +2,7 @@
 import argparse
 import csv
 import json
+from math import isfinite
 from statistics import mean
 
 
@@ -11,8 +12,17 @@ def summarize(path):
     required = {"mode", "alt_rel_m", "t_rel_s"}
     if not rows or not required.issubset(rows[0]):
         raise ValueError("Expected a nonempty SITL telemetry CSV.")
-    loiter = [float(row["alt_rel_m"]) for row in rows
-              if row["mode"] == "LOITER" and row["alt_rel_m"]]
+    loiter = []
+    for line, row in enumerate(rows, start=2):
+        if row["mode"] != "LOITER" or not row["alt_rel_m"]:
+            continue
+        try:
+            altitude = float(row["alt_rel_m"])
+        except ValueError as exc:
+            raise ValueError(f"Invalid LOITER altitude on CSV record {line}.") from exc
+        if not isfinite(altitude):
+            raise ValueError(f"Non-finite LOITER altitude on CSV record {line}.")
+        loiter.append(altitude)
     return {
         "samples": len(rows),
         "loiter_samples": len(loiter),
