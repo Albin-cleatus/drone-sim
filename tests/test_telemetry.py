@@ -1,5 +1,6 @@
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from tools.summarize_telemetry import summarize
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,3 +15,25 @@ class TelemetryTests(unittest.TestCase):
         self.assertLess(before["loiter_min_alt_m"], 1)
         self.assertGreater(after["loiter_min_alt_m"], 4.5)
         self.assertLess(after["loiter_max_alt_m"], 5.5)
+
+    def test_invalid_loiter_altitude(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "trace.csv"
+            for value in ("nan", "inf", "-inf", "invalid"):
+                with self.subTest(value=value):
+                    path.write_text(
+                        f"mode,alt_rel_m,t_rel_s\nLOITER,{value},0\n",
+                        encoding="utf-8",
+                    )
+                    with self.assertRaisesRegex(ValueError, "CSV record 2"):
+                        summarize(path)
+
+    def test_no_loiter_samples(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "trace.csv"
+            path.write_text("mode,alt_rel_m,t_rel_s\nGUIDED,5,0\n", encoding="utf-8")
+            result = summarize(path)
+            self.assertEqual(result["samples"], 1)
+            self.assertEqual(result["loiter_samples"], 0)
+            for key in ("loiter_min_alt_m", "loiter_mean_alt_m", "loiter_max_alt_m"):
+                self.assertIsNone(result[key])
