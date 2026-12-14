@@ -4,6 +4,17 @@ A local ArduPilot SITL (software-in-the-loop) setup for a quadcopter, plus a
 `pymavlink` client that flies a short autonomous mission and logs everything to
 CSV.
 
+**Scope:** software-in-the-loop simulation and offline telemetry analysis only. Do not use the scripts as a real-aircraft flight controller.
+
+## Quick verification (no simulator required)
+
+```bash
+python -m unittest discover -s tests -v
+python tools/summarize_telemetry.py logs/verify_loiter.csv
+```
+
+The regression test compares the two recorded LOITER traces; it does not validate live flight or build ArduPilot. Python 3.11 and 3.12 are targeted by the CI configuration. See section 2 for simulator setup.
+
 The mission the script flies:
 
 1. Connect to the simulated vehicle over UDP and wait for a usable GPS fix and
@@ -21,6 +32,7 @@ drone-sim/
 ├── sitl_mission.py        # the mission driver + telemetry logger
 ├── teleop_keyboard.py     # keyboard teleoperation (velocity setpoints)
 ├── requirements.txt
+├── tests/                # recorded telemetry regression
 ├── README.md
 ├── .gitattributes         # pins LF endings, so WSL can execute the .sh files
 ├── logs/                  # telemetry CSVs land here (gitignored)
@@ -29,7 +41,8 @@ drone-sim/
     ├── fake_sitl.py            # offline stub vehicle, for testing without ArduPilot
     ├── wsl_bootstrap.ps1       # Windows: enable WSL2 (run once, elevated)
     ├── provision_ardupilot.sh  # WSL: create build user + build ArduPilot SITL
-    └── post_reboot_setup.ps1   # runs provision_ardupilot.sh unattended at logon
+    ├── post_reboot_setup.ps1   # runs provision_ardupilot.sh unattended at logon
+    └── summarize_telemetry.py # offline CSV analysis
 ```
 
 ---
@@ -601,7 +614,7 @@ another port with `--out=udp:127.0.0.1:14600` on the SITL side and
 The script prints the vehicle's `STATUSTEXT` lines, which carry the actual
 PreArm reason (e.g. `PreArm: GPS: Bad fix`, `PreArm: EKF2 still initialising`).
 Usually it just needs more time — the default `--ready-timeout 180` should cover
-SITL. To fly regardless: `--skip-arming-checks`.
+SITL. Diagnose the reported pre-arm failure rather than bypassing checks. The bypass flag is intended only for controlled simulation fault reproduction.
 
 **The copter stops dead in the middle of a leg**
 That is a guided setpoint that timed out. ArduPilot expires a guided target after
