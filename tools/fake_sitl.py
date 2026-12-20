@@ -102,6 +102,7 @@ class FakeSitl:
         self.batt_mah_used = 0.0
         self.current_a = 0.0
         self._land_since = None
+        self._rc_hold_until = 0.0
         self._seen_masks = set()
         self._next = {}
 
@@ -122,9 +123,10 @@ class FakeSitl:
     def step(self, dt: float):
         now = time.monotonic()
         in_end_mode = self.mode in (COPTER_MODES["RTL"], COPTER_MODES["LAND"])
+        in_loiter = self.mode == COPTER_MODES["LOITER"]
 
         # Vertical, while following a takeoff/guided target.
-        if not in_end_mode and self.target_alt is not None:
+        if not in_end_mode and not in_loiter and self.target_alt is not None:
             err = self.target_alt - self.alt
             step = max(-CLIMB_RATE * dt, min(CLIMB_RATE * dt, err))
             self.alt += step
@@ -136,7 +138,7 @@ class FakeSitl:
             self.target_lat = self.target_lon = None
 
         # Horizontal, while following a guided setpoint.
-        if self.armed and self.target_lat is not None and not in_end_mode:
+        if self.armed and self.target_lat is not None and not in_end_mode and not in_loiter:
             dn = (self.target_lat - self.lat) * 111320.0
             de = (self.target_lon - self.lon) * 111320.0 * math.cos(math.radians(self.lat))
             dist = math.hypot(dn, de)
@@ -144,6 +146,11 @@ class FakeSitl:
                 move = min(CRUISE_RATE * dt, dist)
                 self.lat += (dn / dist) * move / 111320.0
                 self.lon += (de / dist) * move / (111320.0 * math.cos(math.radians(self.lat)))
+
+        # Minimal headless LOITER model: throttle at mid-stick holds altitude.
+        # Without a refreshed neutral-stick override, the vehicle descends.
+        if self.armed and in_loiter and now >= self._rc_hold_until:
+            self._settle(dt, CLIMB_RATE)
 
         # RTL / LAND: come home, descend, then auto-disarm after a delay.
         if self.armed and in_end_mode:
@@ -304,6 +311,11 @@ class FakeSitl:
             self.on_command_long(msg)
         elif t == "SET_POSITION_TARGET_GLOBAL_INT":
             self.on_setpoint(msg)
+        elif t == "RC_CHANNELS_OVERRIDE":
+            if msg.chan3_raw == 1500:
+                self._rc_hold_until = time.monotonic() + 3.0
+            elif msg.chan3_raw == 0:
+                self._rc_hold_until = 0.0
         elif t == "PARAM_SET":
             self.on_param_set(msg)
         elif t == "PARAM_REQUEST_LIST":
@@ -322,6 +334,9 @@ class FakeSitl:
             self._land_since = None
             log(f"mode -> {MODE_NAMES.get(self.mode, self.mode)}")
             self.ack(cmd, ML.MAV_RESULT_ACCEPTED)
+            # Announce transitions immediately for the loopback protocol test;
+            # periodic heartbeats continue at 1 Hz.
+            self.heartbeat()
 
         elif cmd == ML.MAV_CMD_COMPONENT_ARM_DISARM:
             if p[0] >= 0.5:

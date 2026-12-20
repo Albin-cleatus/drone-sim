@@ -11,11 +11,12 @@ CSV.
 ## Quick verification (no simulator required)
 
 ```bash
+python -m pip install "pymavlink>=2.4.40,<3"
 python -m unittest discover -s tests -v
 python tools/summarize_telemetry.py logs/verify_loiter.csv
 ```
 
-The standard-library regression suite compares the two recorded LOITER traces and rejects malformed CSVs. CI additionally runs a complete short mission against the included fake MAVLink vehicle on loopback; this does not validate real flight or build ArduPilot. Python 3.11 and 3.12 are targeted by the CI configuration. See section 2 for simulator setup.
+The regression suite compares the two recorded LOITER traces, rejects malformed CSVs and exercises mission input validation, autopilot source selection and failure handling. CI additionally runs a complete short mission against the included fake MAVLink vehicle on loopback. These checks exercise software and protocol behavior; ArduPilot flight dynamics and hardware validation remain separate. Python 3.11 and 3.12 are targeted by the CI configuration. See section 2 for simulator setup.
 
 The mission the script flies:
 
@@ -506,6 +507,8 @@ autopilot's own view of the telemetry link, from `SYS_STATUS`.
 --sitl-pid PID           sample host CPU for this process (needs psutil)
 ```
 
+Mission durations, timeout values, takeoff altitude, waypoint radius and logging rate must be finite and positive, with zero allowed for `--loiter-seconds`. Coordinates must be finite. The mission locks onto the first valid autopilot heartbeat and accepts mission telemetry from that system and component. On a mode change during waypoint flight or LOITER it reports failure. LAND/RTL completion requires confirmation of automatic disarm; a timeout returns exit status 1 and leaves the landing action in place rather than requesting explicit disarm. RC overrides are released even if the LOITER hold is interrupted.
+
 Examples:
 
 ```bash
@@ -554,7 +557,7 @@ python3 sitl_mission.py --connect udpin:127.0.0.1:14550
 It simulates a GPS that takes 10 s to lock, a draining 4S battery, arming checks
 (including refusals), and guided setpoints that expire after 3 s — the same
 `GUID_TIMEOUT` behaviour as ArduPilot, so the client's setpoint re-sending is
-genuinely exercised. It is **not** a flight dynamics model: it translates toward
+genuinely exercised. It also models the LOITER neutral-throttle override with a three-second expiry; absent an active override, the fake vehicle descends. Mode transitions are reported immediately by heartbeat to avoid mislabeling the fake vehicle's landing telemetry. It is **not** a flight dynamics model: it translates toward
 whatever setpoint it was last given at a fixed rate.
 
 Useful flags:
