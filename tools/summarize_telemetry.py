@@ -17,10 +17,17 @@ def summarize(path):
             raise ValueError("Expected a SITL telemetry CSV with unique required columns.")
         mode_index = header.index("mode")
         altitude_index = header.index("alt_rel_m")
+        time_index = header.index("t_rel_s")
         for row in reader:
             line = reader.line_num
             if len(row) != len(header):
                 raise ValueError(f"Unexpected column count on CSV record {line}.")
+            try:
+                elapsed = float(row[time_index])
+            except ValueError as exc:
+                raise ValueError(f"Invalid elapsed time on CSV record {line}.") from exc
+            if not isfinite(elapsed) or elapsed < 0:
+                raise ValueError(f"Invalid elapsed time on CSV record {line}.")
             samples += 1
             if row[mode_index] != "LOITER":
                 continue
