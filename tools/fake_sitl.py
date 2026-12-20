@@ -311,7 +311,7 @@ class FakeSitl:
             self.on_command_long(msg)
         elif t == "SET_POSITION_TARGET_GLOBAL_INT":
             self.on_setpoint(msg)
-        elif t == "RC_CHANNELS_OVERRIDE":
+        elif t == "RC_CHANNELS_OVERRIDE" and not self.args.ignore_rc_override:
             if msg.chan3_raw == 1500:
                 self._rc_hold_until = time.monotonic() + 3.0
             elif msg.chan3_raw == 0:
@@ -439,6 +439,8 @@ def parse_args(argv=None):
                    help="how long the simulated GPS takes to reach a 3D fix")
     p.add_argument("--deny-arms", type=int, default=0,
                    help="refuse this many arm attempts (to exercise retry logic)")
+    p.add_argument("--ignore-rc-override", action="store_true",
+                   help="inject a LOITER throttle override failure")
     p.add_argument("--batt-mah", type=float, default=5000.0,
                    help="simulated pack capacity, mAh")
     args = p.parse_args(argv)

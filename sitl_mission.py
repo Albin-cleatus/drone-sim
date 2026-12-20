@@ -55,6 +55,9 @@ except ImportError:  # pragma: no cover - dependency check
 # --------------------------------------------------------------------------- #
 
 EARTH_R = 6371000.0
+LINK_TIMEOUT_S = 5.0
+HEARTBEAT_TIMEOUT_S = 3.0
+POSITION_TIMEOUT_S = 2.0
 
 # ArduCopter custom mode numbers. Used as a fallback if the vehicle does not
 # hand us a mode map (we normally read the map straight from pymavlink).
@@ -286,7 +289,9 @@ class SitlVehicle:
 
         self.msg_count = 0
         self.byte_count = 0
-        self._last_rx = time.monotonic()
+        self._last_rx = None
+        self._last_heartbeat = None
+        self._last_position = None
         self._link_warned = False
 
         self.statustexts = deque(maxlen=8)
@@ -377,12 +382,16 @@ class SitlVehicle:
                 pass
             log(f"wrote {self._rows} telemetry rows to {self.args.log_csv}")
             self._csv_file = None
+            self._csv = None
 
     def abort(self):
         """Best effort tidy-up after Ctrl+C or a failure."""
         if self.master is None:
             return
-        if self.tel.armed and self.tel.mode not in ("RTL", "LAND"):
+        if not self.heartbeat_fresh():
+            log("abort: selected-autopilot heartbeat stale; vehicle state unconfirmed", "warn")
+            return
+        if self.tel.armed and self.tel.mode in ("GUIDED", "LOITER"):
             try:
                 log("aborting: switching to RTL", "warn")
                 self._send_mode(self.mode_map.get("RTL", 6))
@@ -500,7 +509,25 @@ class SitlVehicle:
     # -- receive loop ------------------------------------------------------- #
 
     def link_alive(self) -> bool:
-        return (time.monotonic() - self._last_rx) < 5.0
+        return self._recent(self._last_rx, LINK_TIMEOUT_S)
+
+    @staticmethod
+    def _recent(timestamp, timeout):
+        return timestamp is not None and time.monotonic() - timestamp < timeout
+
+    def heartbeat_fresh(self):
+        return self._recent(self._last_heartbeat, HEARTBEAT_TIMEOUT_S)
+
+    def position_fresh(self):
+        return self._recent(self._last_position, POSITION_TIMEOUT_S)
+
+    def _require_navigation(self, mode):
+        if not self.heartbeat_fresh():
+            raise MissionError("selected autopilot heartbeat is stale")
+        if not self.position_fresh():
+            raise MissionError("selected autopilot position is stale")
+        if self.tel.mode != mode or not self.tel.armed:
+            raise MissionError(f"vehicle left armed {mode} mode")
 
     def _drain(self):
         if self.master is None:
@@ -522,14 +549,10 @@ class SitlVehicle:
             self.byte_count += nbytes
             self._window_msgs += 1
             self._window_bytes += nbytes
-            self._last_rx = time.monotonic()
-            if self._link_warned:
-                log("link recovered")
-                self._link_warned = False
             self._handle(msg)
 
-        if not self.link_alive() and not self._link_warned and self.msg_count:
-            log("no MAVLink traffic for 5 s - link may be down", "warn")
+        if not self.link_alive() and not self._link_warned and self._target is not None:
+            log("no selected-autopilot MAVLink traffic for 5 s - link may be down", "warn")
             self._link_warned = True
 
     def _update_rates(self, now: float):
@@ -595,6 +618,11 @@ class SitlVehicle:
         handler = getattr(self, f"_on_{mtype.lower()}", None)
         if handler is not None:
             handler(msg)
+        if self._target is not None and source == self._target:
+            self._last_rx = time.monotonic()
+            if self._link_warned:
+                log("selected-autopilot link recovered")
+                self._link_warned = False
 
     def _on_heartbeat(self, msg):
         # Only the autopilot's own heartbeat; MAVProxy/GCS heartbeats on the same
@@ -602,6 +630,8 @@ class SitlVehicle:
         if msg.get_srcComponent() != mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1:
             return
         if msg.autopilot == mavutil.mavlink.MAV_AUTOPILOT_INVALID:
+            return
+        if msg.get_srcSystem() == 0:
             return
 
         if self._target is None:
@@ -621,6 +651,7 @@ class SitlVehicle:
 
         self.tel.armed = bool(msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
         self.tel.mode = self._mode_name(msg)
+        self._last_heartbeat = time.monotonic()
 
     def _mode_name(self, msg) -> str:
         try:
@@ -634,8 +665,11 @@ class SitlVehicle:
 
     def _on_global_position_int(self, msg):
         tel = self.tel
-        tel.lat = msg.lat / 1e7
-        tel.lon = msg.lon / 1e7
+        lat, lon = msg.lat / 1e7, msg.lon / 1e7
+        if not -90 <= lat <= 90 or not -180 <= lon <= 180:
+            return
+        tel.lat = lat
+        tel.lon = lon
         tel.alt_msl = msg.alt / 1000.0
         tel.alt_rel = msg.relative_alt / 1000.0
         tel.vn = msg.vx / 100.0
@@ -643,6 +677,7 @@ class SitlVehicle:
         tel.vd = msg.vz / 100.0
         if msg.hdg != 65535:
             tel.heading = msg.hdg / 100.0
+        self._last_position = time.monotonic()
 
     def _on_sys_status(self, msg):
         tel = self.tel
@@ -733,7 +768,7 @@ class SitlVehicle:
             raise MissionError(f"vehicle does not offer mode {name!r}; "
                                f"known: {sorted(self.mode_map)}")
         mode_id = self.mode_map[name]
-        if self.tel.mode == name:
+        if self.heartbeat_fresh() and self.tel.mode == name:
             log(f"mode already {name}")
             return True
         log(f"mode -> {name} (custom_mode={mode_id})", "step")
@@ -741,7 +776,7 @@ class SitlVehicle:
         ok = False
         for _ in range(3):
             self._send_mode(mode_id)
-            ok = self._await(lambda: self.tel.mode == name, timeout / 3.0,
+            ok = self._await(lambda: self.heartbeat_fresh() and self.tel.mode == name, timeout / 3.0,
                              f"mode {name}")
             if ok:
                 break
@@ -769,6 +804,8 @@ class SitlVehicle:
         ts, tc = self._targets()
         arm_cmd = mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM
         for attempt in range(1, attempts + 1):
+            if not self.heartbeat_fresh() or not self.position_fresh():
+                raise MissionError("selected autopilot navigation telemetry is stale before arming")
             if self.tel.armed:
                 return True
             log(f"arming (attempt {attempt}/{attempts})", "step")
@@ -799,6 +836,7 @@ class SitlVehicle:
         )
 
     def takeoff(self, alt_m: float, timeout: float = 60.0) -> bool:
+        self._require_navigation("GUIDED")
         ts, tc = self._targets()
         log(f"takeoff -> {alt_m:.1f} m", "step")
         # MAV_CMD_NAV_TAKEOFF param7 is the target altitude (home-relative).
@@ -807,8 +845,12 @@ class SitlVehicle:
             0, 0, 0, 0, 0, 0, alt_m,
         )
         threshold = alt_m - min(0.4, 0.2 * alt_m)
+        def at_altitude():
+            self._require_navigation("GUIDED")
+            return math.isfinite(self.tel.alt_rel) and self.tel.alt_rel >= threshold
+
         reached = self._await(
-            lambda: math.isfinite(self.tel.alt_rel) and self.tel.alt_rel >= threshold,
+            at_altitude,
             timeout, f"takeoff to {alt_m:.1f} m",
             on_tick=self._report_progress, tick_hz=1.0,
         )
@@ -844,11 +886,12 @@ class SitlVehicle:
 
     def goto(self, lat, lon, alt, timeout, radius, label, use_yaw=False):
         def dist():
-            if self.tel.mode != "GUIDED" or not self.tel.armed:
-                raise MissionError(f"{label}: vehicle left armed GUIDED mode")
-            if math.isnan(self.tel.lat) or math.isnan(self.tel.lon):
-                return math.nan
+            self._require_navigation("GUIDED")
             return haversine_m(self.tel.lat, self.tel.lon, lat, lon)
+
+        def reached_target():
+            return (dist() <= radius and
+                    abs(self.tel.alt_rel - alt) <= self.args.wp_alt_tolerance)
 
         def resend():
             yaw = None
@@ -863,13 +906,14 @@ class SitlVehicle:
         # Re-send at 2 Hz: ArduPilot drops a guided target it has not heard about
         # for GUID_TIMEOUT seconds (default 3 s) and stops moving.
         reached = self._await(
-            lambda: (not math.isnan(dist())) and dist() <= radius,
+            reached_target,
             timeout, label, on_tick=resend, tick_hz=2.0,
         )
         if not reached:
             raise MissionError(
                 f"{label} not reached within {timeout:.0f}s "
-                f"({fmt(dist(), 1)} m short, wp_dist={fmt(self.tel.wp_dist, 1)})"
+                f"({fmt(dist(), 1)} m horizontal, "
+                f"{fmt(self.tel.alt_rel - alt, 1)} m vertical error)"
             )
         log(f"{label} reached ({fmt(dist(), 2)} m from target)")
         return True
@@ -884,7 +928,7 @@ class SitlVehicle:
             tel = self.tel
             gps = tel.gps_fix >= 3 and tel.gps_sats >= 6
             ekf = tel.ekf_ok or not tel.ekf_seen    # tolerate no EKF_STATUS stream
-            return gps and ekf
+            return gps and ekf and self.heartbeat_fresh() and self.position_fresh()
 
         def note():
             nonlocal last_note
@@ -906,8 +950,8 @@ class SitlVehicle:
         log(f"ready: fix={self.tel.gps_fix} sats={self.tel.gps_sats}")
 
     def _capture_home(self):
-        if math.isnan(self.tel.lat):
-            raise MissionError("no position to build waypoints from")
+        if not self.position_fresh():
+            raise MissionError("no fresh selected-autopilot position to build waypoints from")
         self.home = (self.tel.lat, self.tel.lon)
         log(f"home {self.home[0]:.7f}, {self.home[1]:.7f}")
 
@@ -946,13 +990,19 @@ class SitlVehicle:
         deadline = time.monotonic() + seconds
         next_send = 0.0
         try:
+            self._require_navigation("LOITER")
+            hold_lat, hold_lon = self.tel.lat, self.tel.lon
             while True:
                 now = time.monotonic()
                 self._drain()
                 self._update_rates(now)
                 self._maybe_log(now)
-                if self.tel.mode != "LOITER" or not self.tel.armed:
-                    raise MissionError("vehicle left armed LOITER mode during hold")
+                self._require_navigation("LOITER")
+                drift = haversine_m(hold_lat, hold_lon, self.tel.lat, self.tel.lon)
+                altitude_error = abs(self.tel.alt_rel - self.args.takeoff_alt)
+                if drift > self.args.loiter_radius or altitude_error > self.args.wp_alt_tolerance:
+                    raise MissionError(f"LOITER envelope exceeded: drift {drift:.2f} m, "
+                                       f"altitude {self.tel.alt_rel:.2f} m")
                 if now >= next_send:
                     self._send_rc_override(RC_OVERRIDE_HOLD)
                     next_send = now + 0.5
@@ -981,7 +1031,7 @@ class SitlVehicle:
         log(f"{label}: returning", "step")
         self.set_mode(label)
         done = self._await(
-            lambda: not self.tel.armed,
+            lambda: self.heartbeat_fresh() and not self.tel.armed,
             self.args.end_timeout,
             f"{label} + auto-disarm",
             on_tick=self._report_progress, tick_hz=0.25,
@@ -996,7 +1046,7 @@ class SitlVehicle:
         self.init_host_cpu()
         self.t0 = time.monotonic()
         self._window_start = self.t0
-        self._last_rx = self.t0
+        self._last_rx = self._last_heartbeat = self._last_position = None
         try:
             self.connect()
             self._wait_ready()
@@ -1059,6 +1109,8 @@ def parse_args(argv=None):
                    help="waypoints as metres north,east of the takeoff point")
     m.add_argument("--wp-radius", type=positive_float, default=1.5,
                    help="horizontal acceptance radius, m")
+    m.add_argument("--wp-alt-tolerance", type=positive_float, default=0.5,
+                   help="vertical acceptance and LOITER altitude tolerance, m")
     m.add_argument("--wp-timeout", type=positive_float, default=120.0, help="per-waypoint timeout, s")
     m.add_argument("--takeoff-timeout", type=positive_float, default=60.0,
                    help="seconds to wait for the climb to complete")
@@ -1068,6 +1120,8 @@ def parse_args(argv=None):
                    help="also command yaw, so the nose points along track")
     m.add_argument("--loiter-seconds", type=nonnegative_float, default=5.0,
                    help="hold LOITER after the last waypoint before ending")
+    m.add_argument("--loiter-radius", type=positive_float, default=2.0,
+                   help="maximum drift from LOITER entry position, m")
     m.add_argument("--end-action", choices=("rtl", "land", "none"), default="rtl",
                    help="what to do after the loiter hold")
     m.add_argument("--end-timeout", type=positive_float, default=180.0,

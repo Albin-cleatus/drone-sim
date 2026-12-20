@@ -1,4 +1,5 @@
 """Run one short mission against the loopback-only fake MAVLink vehicle."""
+import argparse
 import csv
 from pathlib import Path
 import socket
@@ -19,17 +20,24 @@ def local_ports():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--loiter-fault", action="store_true",
+                        help="inject loss of RC override and verify mission failure")
+    args = parser.parse_args()
     vehicle_port, client_port = local_ports()
     with TemporaryDirectory() as directory:
         directory = Path(directory)
         trace = directory / "mission.csv"
         vehicle_log = directory / "vehicle.log"
         with vehicle_log.open("w", encoding="utf-8") as log:
+            vehicle_command = [sys.executable, str(ROOT / "tools/fake_sitl.py"),
+                               "--bind", f"127.0.0.1:{vehicle_port}",
+                               "--out", f"127.0.0.1:{client_port}",
+                               "--lock-seconds", "0.5"]
+            if args.loiter_fault:
+                vehicle_command.append("--ignore-rc-override")
             vehicle = subprocess.Popen(
-                [sys.executable, str(ROOT / "tools/fake_sitl.py"),
-                 "--bind", f"127.0.0.1:{vehicle_port}",
-                 "--out", f"127.0.0.1:{client_port}",
-                 "--lock-seconds", "0.5"],
+                vehicle_command,
                 stdout=log, stderr=subprocess.STDOUT, cwd=ROOT,
             )
             try:
@@ -53,6 +61,13 @@ def main():
                     vehicle.wait(timeout=5)
         print(vehicle_log.read_text(encoding="utf-8"))
         print(mission.stdout)
+        if args.loiter_fault:
+            if mission.returncode != 1 or "LOITER envelope exceeded" not in mission.stdout:
+                raise RuntimeError(f"Expected the LOITER fault to fail the mission: {mission.stderr}")
+            if "landed and disarmed" in mission.stdout:
+                raise RuntimeError("Faulted mission reported successful completion.")
+            print("Verified fake LOITER override loss: mission rejected altitude deviation.")
+            return
         if mission.returncode:
             raise RuntimeError(f"Mission exited {mission.returncode}: {mission.stderr}")
         if "all waypoints reached" not in mission.stdout or "landed and disarmed" not in mission.stdout:

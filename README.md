@@ -348,6 +348,8 @@ body-frame velocity setpoints while a key is held:
 python3 teleop_keyboard.py       # connects to udp:127.0.0.1:14550
 ```
 
+This is an experimental interactive SITL example. Its independent connection, arming, fixed-delay takeoff and landing commands lack the freshness and arrival checks in `sitl_mission.py`. The automated fake mission and regression suite cover the autonomous client.
+
 | Key | Command |
 |---|---|
 | `W` / `S` | forward / backward, 2.5 m/s |
@@ -480,6 +482,8 @@ receive loop counts every frame and every byte, and the totals are divided by a
 wall-clock window each second. `sys_drop_rate_pct` and `sys_errors_comm` are the
 autopilot's own view of the telemetry link, from `SYS_STATUS`.
 
+The CSV `link` column reports valid packet traffic from the selected autopilot within the last five seconds. Mission navigation also requires a selected-autopilot heartbeat newer than three seconds and global position newer than two seconds. Unrelated systems and malformed packets cannot refresh these timestamps.
+
 ---
 
 ## 6. Command-line options
@@ -493,11 +497,13 @@ autopilot's own view of the telemetry link, from `SYS_STATUS`.
 --waypoints N,E;N,E;...  metres north,east of the takeoff point
                          (default "25,0;25,25;0,25")
 --wp-radius M            horizontal acceptance radius (default 1.5)
+--wp-alt-tolerance M     waypoint and LOITER altitude tolerance (default 0.5)
 --wp-timeout SEC         per-waypoint timeout (default 120)
 --takeoff-timeout SEC    wait for the climb to complete (default 60)
 --ready-timeout SEC      wait for 3D fix + EKF (default 180)
 --yaw-to-waypoint        also command yaw, so the nose points along track
 --loiter-seconds SEC     hold LOITER after the last waypoint (default 5)
+--loiter-radius M        maximum drift from LOITER entry position (default 2.0)
 --end-action {rtl,land,none}   what to do after the hold (default rtl)
 --end-timeout SEC        wait for the end action to land + disarm (default 180)
 --skip-arming-checks     set ARMING_CHECK=0 before arming
@@ -507,7 +513,7 @@ autopilot's own view of the telemetry link, from `SYS_STATUS`.
 --sitl-pid PID           sample host CPU for this process (needs psutil)
 ```
 
-Mission durations, timeout values, takeoff altitude, waypoint radius and logging rate must be finite and positive, with zero allowed for `--loiter-seconds`. Coordinates must be finite. The mission locks onto the first valid autopilot heartbeat and accepts mission telemetry from that system and component. On a mode change during waypoint flight or LOITER it reports failure. LAND/RTL completion requires confirmation of automatic disarm; a timeout returns exit status 1 and leaves the landing action in place rather than requesting explicit disarm. RC overrides are released even if the LOITER hold is interrupted.
+Mission durations, timeout values, takeoff altitude, waypoint/LOITER tolerances and logging rate must be finite and positive, with zero allowed for `--loiter-seconds`. Coordinates must be finite. The mission locks onto the first valid autopilot heartbeat and accepts mission telemetry from that system and component. Waypoint completion requires both horizontal and altitude acceptance. LOITER enforces its configured horizontal drift and altitude envelope. Stale position, stale heartbeat or a mode change during either maneuver causes mission failure. Abort requests RTL only while a fresh heartbeat confirms armed GUIDED or LOITER, preserving other autopilot modes. LAND/RTL completion requires confirmation of automatic disarm from a fresh heartbeat. A timeout returns exit status 1 and leaves the landing action in place. RC overrides are released even if the LOITER hold is interrupted.
 
 Examples:
 
@@ -536,9 +542,10 @@ Run the automated integration check in one terminal with the Python client depen
 ```bash
 python -m pip install "pymavlink>=2.4.40,<3"
 python tools/check_fake_mission.py
+python tools/check_fake_mission.py --loiter-fault
 ```
 
-This check uses temporary loopback ports and a temporary telemetry file. It verifies GUIDED, waypoint completion, LOITER altitude and LAND/disarm against the fake vehicle. A passed check exercises the client protocol, not ArduPilot flight dynamics.
+These checks use temporary loopback ports and telemetry files. The nominal run verifies GUIDED, waypoint completion, LOITER altitude and LAND/disarm against the fake vehicle. The fault-injection run ignores RC overrides and requires the mission client to reject the resulting LOITER altitude excursion with exit status 1. CI runs both protocol experiments. ArduPilot flight dynamics need separate SITL validation.
 
 For a manual run, use two terminals.
 
