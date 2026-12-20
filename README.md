@@ -1,5 +1,7 @@
 # drone-sim — ArduPilot SITL quadcopter mission + telemetry logger
 
+[![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Python checks](https://github.com/Albin-cleatus/drone-sim/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Albin-cleatus/drone-sim/actions/workflows/ci.yml)
+
 A local ArduPilot SITL (software-in-the-loop) setup for a quadcopter, plus a
 `pymavlink` client that flies a short autonomous mission and logs everything to
 CSV.
@@ -35,7 +37,7 @@ drone-sim/
 ├── tests/                # recorded telemetry regression
 ├── README.md
 ├── .gitattributes         # pins LF endings, so WSL can execute the .sh files
-├── logs/                  # telemetry CSVs land here (gitignored)
+├── logs/                  # tracked simulation fixtures; new CSVs are gitignored
 └── tools/
     ├── start_sitl.sh           # launches sim_vehicle.py with the right --out
     ├── fake_sitl.py            # offline stub vehicle, for testing without ArduPilot
@@ -52,7 +54,7 @@ drone-sim/
 | Component | Notes |
 |---|---|
 | ArduPilot SITL | Built and run inside **WSL2 + Ubuntu** (recommended on Windows) or native Linux/macOS. |
-| Python 3.8+ | With `pymavlink`. |
+| Python 3.11/3.12 | CI-tested for offline checks; live simulator dependencies are separate. |
 | `pymavlink` | `pip install -r requirements.txt` |
 
 ArduPilot's documentation for Windows points at **WSL2** ("SITL setup on Windows
@@ -652,3 +654,9 @@ site anyway if you want reproducible runs.
 - MAVLink connection strings: <https://ardupilot.org/dev/docs/mavlink-connecting.html>
 - `sim_vehicle.py` flags: `python3 ~/ardupilot/Tools/autotest/sim_vehicle.py --help`
 - Guided mode: <https://ardupilot.org/copter/docs/ac_WP_GPS_modes.html>
+
+## Maintenance and licensing
+
+[Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [Security reporting](SECURITY.md) · [MIT license](LICENSE) · [Provenance](NOTICE.md)
+
+Original repository material is licensed under MIT; external dependencies retain their respective terms. The primary maintainer is Albin Cleatus. Report actual defects with reproducible evidence.
