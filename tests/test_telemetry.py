@@ -28,6 +28,19 @@ class TelemetryTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "CSV record 2"):
                         summarize(path)
 
+    def test_invalid_elapsed_time(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "trace.csv"
+            for mode in ("LOITER", "GUIDED"):
+                for value in ("", "nan", "inf", "-inf", "invalid", "-0.1"):
+                    with self.subTest(mode=mode, value=value):
+                        path.write_text(
+                            f"mode,alt_rel_m,t_rel_s\n{mode},5,{value}\n",
+                            encoding="utf-8",
+                        )
+                        with self.assertRaisesRegex(ValueError, "Invalid elapsed time on CSV record 2"):
+                            summarize(path)
+
     def test_no_loiter_samples(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "trace.csv"
