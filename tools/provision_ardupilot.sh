@@ -2,26 +2,26 @@
 #
 # provision_ardupilot.sh - build ArduPilot SITL inside Ubuntu on WSL2.
 #
-# Idempotent: re-running skips anything already done, so it is safe to retry
+# Re-running reuses the checkout and completed prerequisite steps; retry
 # after a failed or interrupted build.
 #
 # Run it as root, from Windows, with no password and no interactive first-run:
 #
 #     wsl -d Ubuntu-24.04 -u root -- \
-#         bash /mnt/c/Users/Albin/drone-sim/tools/provision_ardupilot.sh
+#         bash /mnt/c/Users/YOUR_WINDOWS_USERNAME/drone-sim/tools/provision_ardupilot.sh
 #
 # On success the SITL binary is at ~ardupilot/build/sitl/bin/arducopter, and
 # Tools/autotest/sim_vehicle.py can start it as the build user.
 #
 # Environment overrides:
-#   BUILD_USER   UNIX account to create and build as      (default: albin)
+#   BUILD_USER   UNIX account to create and build as      (default: sitl)
 #   TARGET       waf target                               (default: copter)
 #   BOARD        waf board                                (default: sitl)
 #   FORCE_PREREQS=1  run install-prereqs-ubuntu.sh even if it looks done
 
 set -euo pipefail
 
-BUILD_USER="${BUILD_USER:-albin}"
+BUILD_USER="${BUILD_USER:-sitl}"
 TARGET="${TARGET:-copter}"
 BOARD="${BOARD:-sitl}"
 REPO_URL="https://github.com/ArduPilot/ardupilot.git"
@@ -43,6 +43,8 @@ warn() { printf '\033[1;33mWARN: %s\033[0m\n' "$*" >&2; }
 die()  { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 
 [[ $EUID -eq 0 ]] || die "must run as root - use: wsl -d <distro> -u root -- bash $0"
+grep -qi microsoft /proc/sys/kernel/osrelease || die "run this provisioner in a dedicated WSL distro"
+[[ "$BUILD_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$BUILD_USER" != root ]] || die "invalid build account name"
 
 # --------------------------------------------------------------------------- #
 # 1. Base packages, as root.
@@ -55,7 +57,7 @@ apt-get update -qq
 log "installing base packages"
 apt-get install -y -qq --no-install-recommends \
     git python3 python3-venv python3-dev build-essential ccache g++ make \
-    ca-certificates sudo locales
+    ca-certificates sudo locales file
 
 # --------------------------------------------------------------------------- #
 # 2. The build user.
@@ -70,26 +72,29 @@ else
     adduser --disabled-password --gecos "" "$BUILD_USER"
 fi
 
-log "granting '$BUILD_USER' passwordless sudo"
-# ArduPilot's install-prereqs-ubuntu.sh calls sudo internally. WSL has no
-# interactive console here, so a password prompt would just hang the build.
-printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$BUILD_USER" > "/etc/sudoers.d/90-${BUILD_USER}-nopasswd"
-chmod 0440 "/etc/sudoers.d/90-${BUILD_USER}-nopasswd"
-visudo -cf "/etc/sudoers.d/90-${BUILD_USER}-nopasswd" >/dev/null \
-    || die "generated sudoers file is invalid"
+[[ "$(id -u "$BUILD_USER")" != 0 ]] || die "build account cannot be root"
+[[ "$(getent passwd "$BUILD_USER" | cut -d: -f6)" == "/home/$BUILD_USER" ]] \
+    || die "build account home must be /home/$BUILD_USER"
 
-# Make the user the default for interactive `wsl` sessions, so a plain
-# `wsl -d <distro>` lands somewhere sane instead of as root.
-if ! grep -qs "^default=${BUILD_USER}$" /etc/wsl.conf 2>/dev/null; then
-    log "setting '$BUILD_USER' as the default WSL user"
-    cat > /etc/wsl.conf <<EOF
-[user]
-default=${BUILD_USER}
-
-[boot]
-systemd=true
-EOF
-fi
+log "temporarily granting '$BUILD_USER' passwordless sudo for installation"
+# ArduPilot's install-prereqs-ubuntu.sh invokes sudo. Create a unique rule for
+# this invocation, validate it, and remove it along with the temporary installer
+# at exit. Existing sudoers files and /etc/wsl.conf are left untouched.
+SUDO_RULE="$(mktemp "/etc/sudoers.d/90-${BUILD_USER}-drone-sim-XXXXXXXX")"
+INNER_SCRIPT=""
+cleanup() {
+    rm -f -- "$SUDO_RULE"
+    if [[ -n "$INNER_SCRIPT" ]]; then
+        rm -f -- "$INNER_SCRIPT"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$BUILD_USER" > "$SUDO_RULE"
+chmod 0440 "$SUDO_RULE"
+visudo -cf "$SUDO_RULE" >/dev/null || die "generated sudoers file is invalid"
 
 # --------------------------------------------------------------------------- #
 # 3. ArduPilot, as the build user.
@@ -101,7 +106,6 @@ log "building ArduPilot SITL as '$BUILD_USER' (this is the slow part: 10-30 min)
 # `su -c 'bash -s'`: stdin handling through su is fiddly, and a file on disk can
 # be re-read or re-run after a failure. Quoted heredoc, so nothing expands here.
 INNER_SCRIPT="$(mktemp /tmp/provision-ardupilot.XXXXXX.sh)"
-trap 'rm -f "$INNER_SCRIPT"' EXIT
 cat > "$INNER_SCRIPT" <<'USERSCRIPT'
 set -euo pipefail
 
@@ -209,9 +213,9 @@ cat <<EOF
                -L CMAC --console --map \\
                --out=udp:127.0.0.1:14550'
 
-    then fly the mission from the Windows side:
+    then fly the mission from the Windows side (assuming the clone is in your user directory):
 
-      cd C:\\Users\\Albin\\drone-sim
+      cd "\$env:USERPROFILE\\drone-sim"
       .\\.venv\\Scripts\\Activate.ps1
       python sitl_mission.py --connect udpin:0.0.0.0:14550
 

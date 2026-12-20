@@ -19,7 +19,7 @@ class TelemetryTests(unittest.TestCase):
     def test_invalid_loiter_altitude(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "trace.csv"
-            for value in ("nan", "inf", "-inf", "invalid"):
+            for value in ("", "nan", "inf", "-inf", "invalid"):
                 with self.subTest(value=value):
                     path.write_text(
                         f"mode,alt_rel_m,t_rel_s\nLOITER,{value},0\n",
@@ -37,3 +37,16 @@ class TelemetryTests(unittest.TestCase):
             self.assertEqual(result["loiter_samples"], 0)
             for key in ("loiter_min_alt_m", "loiter_mean_alt_m", "loiter_max_alt_m"):
                 self.assertIsNone(result[key])
+
+    def test_malformed_rows_and_headers(self):
+        invalid = ("mode,alt_rel_m,t_rel_s\n",
+                   "mode,alt_rel_m,t_rel_s\nLOITER,5\n",
+                   "mode,alt_rel_m,t_rel_s\nGUIDED,5,0,extra\n",
+                   "mode,alt_rel_m,t_rel_s,mode\nGUIDED,5,0,LOITER\n")
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "trace.csv"
+            for content in invalid:
+                with self.subTest(content=content):
+                    path.write_text(content, encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        summarize(path)

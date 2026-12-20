@@ -24,9 +24,10 @@
 
 [CmdletBinding()]
 param(
-    [string]$Root            = 'C:\Users\Albin\drone-sim',
+    [string]$Root            = (Split-Path -Parent $PSScriptRoot),
     [string]$Distro          = 'Ubuntu-24.04',
-    [string]$BuildUser       = 'albin',
+    [ValidatePattern('^[a-z_][a-z0-9_-]*$')]
+    [string]$BuildUser       = 'sitl',
     [int]$NetworkWaitSeconds = 600,
     [string]$RunOnceName     = 'ArduPilotWSLSetup'
 )
@@ -171,7 +172,7 @@ try {
     Write-Log "provisioning via $wslProvision"
     Write-Log 'this is the long part: expect 10-30 minutes of compiler output'
 
-    $code = Invoke-Wsl -WslArgs @('-d', $Distro, '-u', 'root', '--', 'bash', $wslProvision) `
+    $code = Invoke-Wsl -WslArgs @('-d', $Distro, '-u', 'root', '--', 'env', "BUILD_USER=$BuildUser", 'bash', $wslProvision) `
                        -What 'provision_ardupilot.sh'
     if ($code -ne 0) { throw "provision_ardupilot.sh exited with code $code" }
 

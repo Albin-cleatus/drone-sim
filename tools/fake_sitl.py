@@ -11,8 +11,8 @@ Use it to sanity-check the Python side of the setup before building ArduPilot.
 It is NOT a flight dynamics model and does not fly like a quadcopter - it
 translates at a fixed rate towards whatever setpoint it was last given.
 
-    python tools/fake_sitl.py --out 127.0.0.1:14550 --bind 0.0.0.0:14551
-    python sitl_mission.py --connect udpin:0.0.0.0:14550
+    python tools/fake_sitl.py --out 127.0.0.1:14550 --bind 127.0.0.1:14551
+    python sitl_mission.py --connect udpin:127.0.0.1:14550
 """
 
 from __future__ import annotations
@@ -416,7 +416,7 @@ class FakeSitl:
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description="Minimal fake ArduPilot SITL for offline testing.")
-    p.add_argument("--bind", default="0.0.0.0:14551",
+    p.add_argument("--bind", default="127.0.0.1:14551",
                    help="host:port to receive MAVLink on")
     p.add_argument("--out", default="127.0.0.1:14550",
                    help="host:port to send the MAVLink stream to")
