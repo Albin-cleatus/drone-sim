@@ -15,7 +15,7 @@ python -m unittest discover -s tests -v
 python tools/summarize_telemetry.py logs/verify_loiter.csv
 ```
 
-The regression test compares the two recorded LOITER traces; it does not validate live flight or build ArduPilot. Python 3.11 and 3.12 are targeted by the CI configuration. See section 2 for simulator setup.
+The standard-library regression suite compares the two recorded LOITER traces and rejects malformed CSVs. CI additionally runs a complete short mission against the included fake MAVLink vehicle on loopback; this does not validate real flight or build ArduPilot. Python 3.11 and 3.12 are targeted by the CI configuration. See section 2 for simulator setup.
 
 The mission the script flies:
 
@@ -41,6 +41,7 @@ drone-sim/
 └── tools/
     ├── start_sitl.sh           # launches sim_vehicle.py with the right --out
     ├── fake_sitl.py            # offline stub vehicle, for testing without ArduPilot
+    ├── check_fake_mission.py   # loopback mission integration check
     ├── wsl_bootstrap.ps1       # Windows: enable WSL2 (run once, elevated)
     ├── provision_ardupilot.sh  # WSL: create build user + build ArduPilot SITL
     ├── post_reboot_setup.ps1   # runs provision_ardupilot.sh unattended at logon
@@ -50,6 +51,11 @@ drone-sim/
 ---
 
 ## 1. Prerequisites
+
+```bash
+git clone https://github.com/Albin-cleatus/drone-sim.git
+cd drone-sim
+```
 
 | Component | Notes |
 |---|---|
@@ -72,6 +78,8 @@ Everything below assumes the WSL2 route unless stated otherwise.
 ---
 
 ## 2. One-time setup
+
+Clone the repository first. The Windows examples assume it is in your user directory. Replace `YOUR_WINDOWS_USERNAME` in WSL commands with your actual Windows account folder, or use the corresponding path to your clone.
 
 ### Windows: install WSL2 + Ubuntu
 
@@ -121,22 +129,20 @@ login:
 
 ```powershell
 wsl -d Ubuntu-24.04 -u root -- `
-    bash /mnt/c/Users/Albin/drone-sim/tools/provision_ardupilot.sh
+    bash "/mnt/c/Users/YOUR_WINDOWS_USERNAME/drone-sim/tools/provision_ardupilot.sh"
 ```
 
-It is idempotent — re-running it after a failure or an interruption skips
-whatever already succeeded. What it does:
+It can be retried after an interruption. It installs system packages and temporarily grants the build account passwordless sudo to run ArduPilot's installer. Run it only in a dedicated development distro. What it does:
 
-- installs the base packages, then creates the build user (default `albin`)
-  with passwordless `sudo`, and sets it as the default WSL user
+- installs the base packages, then creates the build user (default `sitl`)
+  with a temporary passwordless `sudo` rule for the unattended build (removed on normal exit or handled interruption)
 - clones `ardupilot` **with submodules** and runs ArduPilot's own
   `install-prereqs-ubuntu.sh -y`, falling back to a minimal package subset if
   that trips over a GUI dependency
 - runs `./waf configure --board sitl` and `./waf copter`
 - verifies `build/sitl/bin/arducopter` exists and prints how to launch it
 
-Override the build user or target with the environment, e.g.
-`BUILD_USER=alice TARGET=copter wsl ... bash ...`.
+Override the build user or target via `wsl -d Ubuntu-24.04 -u root -- env BUILD_USER=alice TARGET=copter bash ...`. Existing installations that used the former default account `albin` can pass `BUILD_USER=albin` to reuse it. This provisioning route is intended for a dedicated Ubuntu WSL development distro; use the manual steps on an existing Linux installation. It does not change the default WSL account. Existing sudoers settings are left alone. When using a WSL shell for the simulator, enter the build account first with `wsl -d Ubuntu-24.04 -u sitl`.
 
 <details>
 <summary>The same steps by hand</summary>
@@ -169,7 +175,7 @@ incrementally after that.
 Inside the same Ubuntu environment (simplest — everything on one machine):
 
 ```bash
-cd /mnt/c/Users/Albin/drone-sim          # or wherever you cloned this
+cd "/mnt/c/Users/YOUR_WINDOWS_USERNAME/drone-sim"          # or wherever you cloned this
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -179,7 +185,7 @@ If you would rather run the Python client on **Windows** (not WSL), do this
 instead in PowerShell:
 
 ```powershell
-cd C:\Users\Albin\drone-sim
+cd "$env:USERPROFILE\drone-sim"
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
@@ -196,15 +202,15 @@ You need two terminals: one for the simulator, one for the mission client.
 **If both live in Ubuntu/WSL**, the helper script does the right thing:
 
 ```bash
-cd /mnt/c/Users/Albin/drone-sim
-./tools/start_sitl.sh
+cd "/mnt/c/Users/YOUR_WINDOWS_USERNAME/drone-sim"
+bash tools/start_sitl.sh
 ```
 
 **If you would rather stay on the Windows side**, you can launch it through WSL
 in one line, without opening a WSL shell first:
 
 ```powershell
-wsl -d Ubuntu-24.04 -u albin -- bash -lc `
+wsl -d Ubuntu-24.04 -u sitl -- bash -lc `
   'cd ~/ardupilot/ArduCopter && exec sim_vehicle.py -v ArduCopter -f quad `
   -L CMAC --console --map --out=udp:127.0.0.1:14550'
 ```
@@ -249,7 +255,7 @@ run the helper headless.
 ### Terminal 2 — fly the mission
 
 ```bash
-cd /mnt/c/Users/Albin/drone-sim
+cd "/mnt/c/Users/YOUR_WINDOWS_USERNAME/drone-sim"
 source .venv/bin/activate
 python3 sitl_mission.py --connect udpin:0.0.0.0:14550
 ```
@@ -257,7 +263,7 @@ python3 sitl_mission.py --connect udpin:0.0.0.0:14550
 On Windows PowerShell, the equivalent is:
 
 ```powershell
-cd C:\Users\Albin\drone-sim
+cd "$env:USERPROFILE\drone-sim"
 .\.venv\Scripts\Activate.ps1
 python sitl_mission.py --connect udpin:0.0.0.0:14550
 ```
@@ -522,16 +528,27 @@ python3 sitl_mission.py --log-hz 20 --log-csv logs/run1.csv
 client offline — useful for checking your Python environment before committing
 to a 30-minute ArduPilot build, and for exercising the failure paths.
 
+Run the automated integration check in one terminal with the Python client dependency installed:
+
+```bash
+python -m pip install "pymavlink>=2.4.40,<3"
+python tools/check_fake_mission.py
+```
+
+This check uses temporary loopback ports and a temporary telemetry file. It verifies GUIDED, waypoint completion, LOITER altitude and LAND/disarm against the fake vehicle. A passed check exercises the client protocol, not ArduPilot flight dynamics.
+
+For a manual run, use two terminals.
+
 Terminal 1:
 
 ```bash
-python3 tools/fake_sitl.py --out 127.0.0.1:14550 --bind 0.0.0.0:14551
+python3 tools/fake_sitl.py --out 127.0.0.1:14550 --bind 127.0.0.1:14551
 ```
 
 Terminal 2:
 
 ```bash
-python3 sitl_mission.py --connect udpin:0.0.0.0:14550
+python3 sitl_mission.py --connect udpin:127.0.0.1:14550
 ```
 
 It simulates a GPS that takes 10 s to lock, a draining 4S battery, arming checks
