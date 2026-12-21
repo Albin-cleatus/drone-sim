@@ -10,6 +10,7 @@ def summarize(path):
     required = {"mode", "alt_rel_m", "t_rel_s"}
     samples = 0
     loiter = []
+    previous_elapsed = None
     with open(path, newline="", encoding="utf-8-sig") as handle:
         reader = csv.reader(handle, strict=True)
         header = next(reader, None)
@@ -28,6 +29,9 @@ def summarize(path):
                 raise ValueError(f"Invalid elapsed time on CSV record {line}.") from exc
             if not isfinite(elapsed) or elapsed < 0:
                 raise ValueError(f"Invalid elapsed time on CSV record {line}.")
+            if previous_elapsed is not None and elapsed < previous_elapsed:
+                raise ValueError(f"Elapsed time went backwards on CSV record {line}.")
+            previous_elapsed = elapsed
             samples += 1
             if row[mode_index] != "LOITER":
                 continue

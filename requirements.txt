@@ -1,8 +1,8 @@
 # Core dependency.
 pymavlink>=2.4.40,<3
 
-# Required by teleop_keyboard.py only, which imports it at module scope. Every
-# other script runs without it.
+# Required by interactive teleop_keyboard.py only. The headless regression
+# suite and every other script run without it.
 pynput>=1.7
 
 # Optional. Only needed for --sitl-pid, which samples the SITL process's own CPU

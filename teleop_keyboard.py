@@ -1,115 +1,136 @@
-import time
+"""Interactive keyboard teleoperation for ArduPilot SITL on a local simulator."""
+import argparse
 import sys
+import threading
 from pymavlink import mavutil
-from pynput import keyboard
+from sitl_mission import MissionError, SitlVehicle, log, positive_float
 
-VELOCITY_XY = 2.5   # m/s
-VELOCITY_Z = 1.0    # m/s
-YAW_RATE = 0.5      # rad/s
+VELOCITY_XY = 2.5
+VELOCITY_Z = 1.0
+YAW_RATE = 0.5
+# Ignore position, acceleration and yaw; command velocity and yaw rate.
+VELOCITY_MASK = 0b0000010111000111
+KEYS = frozenset(("w", "s", "a", "d", "up", "down", "left", "right", "space"))
 
-keys_held = {
-    'w': False, 's': False, 'a': False, 'd': False,
-    'up': False, 'down': False, 'left': False, 'right': False,
-    'space': False
-}
 
-stop_flag = False
-
-def on_press(key):
-    global stop_flag
-    try:
-        if key.char in keys_held:
-            keys_held[key.char] = True
-    except AttributeError:
-        if key == keyboard.Key.up: keys_held['up'] = True
-        elif key == keyboard.Key.down: keys_held['down'] = True
-        elif key == keyboard.Key.left: keys_held['left'] = True
-        elif key == keyboard.Key.right: keys_held['right'] = True
-        elif key == keyboard.Key.space: keys_held['space'] = True
-        elif key == keyboard.Key.esc:
-            print("\n[ESC] pressed. Landing...")
-            stop_flag = True
-
-def on_release(key):
-    try:
-        if key.char in keys_held:
-            keys_held[key.char] = False
-    except AttributeError:
-        if key == keyboard.Key.up: keys_held['up'] = False
-        elif key == keyboard.Key.down: keys_held['down'] = False
-        elif key == keyboard.Key.left: keys_held['left'] = False
-        elif key == keyboard.Key.right: keys_held['right'] = False
-        elif key == keyboard.Key.space: keys_held['space'] = False
-
-def send_velocity(master, vx, vy, vz, yaw_rate):
-    type_mask = 0b0000011111000111
-    master.mav.set_position_target_local_ned_send(
-        0,
-        master.target_system,
-        master.target_component,
-        mavutil.mavlink.MAV_FRAME_BODY_NED,
-        type_mask,
-        0, 0, 0,
-        vx, vy, vz,
-        0, 0, 0,
-        0, yaw_rate
+def velocity_for_keys(keys):
+    """Translate a snapshot of held keys to body-frame NED velocity and yaw rate."""
+    if "space" in keys:
+        return (0.0, 0.0, 0.0, 0.0)
+    return (
+        VELOCITY_XY * (("w" in keys) - ("s" in keys)),
+        VELOCITY_XY * (("d" in keys) - ("a" in keys)),
+        VELOCITY_Z * (("down" in keys) - ("up" in keys)),
+        YAW_RATE * (("right" in keys) - ("left" in keys)),
     )
 
-def main():
-    global stop_flag
-    print("== Connecting to ArduPilot SITL (udp:127.0.0.1:14550)...")
-    master = mavutil.mavlink_connection('udp:127.0.0.1:14550')
-    master.wait_heartbeat()
-    print("== Heartbeat received!")
 
-    print("== Setting mode to GUIDED...")
-    master.set_mode('GUIDED')
-    time.sleep(1)
+class KeyboardControls:
+    """Thread-safe key state shared by the listener and MAVLink loop."""
+    def __init__(self):
+        self._keys = set()
+        self._lock = threading.Lock()
+        self.stop_requested = threading.Event()
 
-    print("== Arming vehicle...")
-    master.arducopter_arm()
-    master.motors_armed_wait()
-    print("== Motors armed!")
+    @staticmethod
+    def _name(key):
+        char = getattr(key, "char", None)
+        return char.lower() if isinstance(char, str) else getattr(key, "name", None)
 
-    target_alt = 3.0
-    print(f"== Commanding takeoff to {target_alt} m...")
-    master.mav.command_long_send(
-        master.target_system,
-        master.target_component,
-        mavutil.mavlink.MAV_CMD_NAV_TAKEOFF,
-        0, 0, 0, 0, 0, 0, 0, target_alt
+    def on_press(self, key):
+        name = self._name(key)
+        if name == "esc":
+            self.stop_requested.set()
+            return False
+        if name in KEYS:
+            with self._lock:
+                self._keys.add(name)
+
+    def on_release(self, key):
+        with self._lock:
+            self._keys.discard(self._name(key))
+
+    def velocity(self):
+        with self._lock:
+            return velocity_for_keys(self._keys)
+
+
+def send_velocity(vehicle, vx, vy, vz, yaw_rate):
+    """Send a setpoint only to the selected vehicle with fresh armed-GUIDED state."""
+    vehicle._require_navigation("GUIDED")
+    ts, tc = vehicle._targets()
+    vehicle.master.mav.set_position_target_local_ned_send(
+        vehicle._boot_ms(), ts, tc, mavutil.mavlink.MAV_FRAME_BODY_NED,
+        VELOCITY_MASK, 0, 0, 0, vx, vy, vz, 0, 0, 0, 0, yaw_rate,
     )
-    time.sleep(7)
-    print("== Drone airborne! Keyboard controls active:\n")
-    print("  W / S       : Forward / Backward")
-    print("  A / D       : Left / Right")
-    print("  UP / DOWN   : Climb / Descend")
-    print("  LEFT / RIGHT: Yaw Left / Right")
-    print("  SPACE       : Hover / Brake")
-    print("  ESC         : Land and Exit\n")
 
-    listener = keyboard.Listener(on_press=on_press, on_release=on_release)
-    listener.start()
 
+def run_teleop(vehicle, listener_factory):
+    """Use the mission driver's selected-source readiness and landing checks."""
+    controls = KeyboardControls()
+    listener = listener_factory(on_press=controls.on_press, on_release=controls.on_release)
+    vehicle.connect()
+    vehicle._wait_ready()
+    vehicle.set_mode("GUIDED")
+    vehicle.arm()
+    vehicle.takeoff(vehicle.args.takeoff_alt, vehicle.args.takeoff_timeout)
+    log("airborne: W/A/S/D move, arrows climb/descend/yaw, space hover, Esc land")
     try:
-        while not stop_flag:
-            vx, vy, vz, yaw_rate = 0.0, 0.0, 0.0, 0.0
-            if not keys_held['space']:
-                if keys_held['w']: vx += VELOCITY_XY
-                if keys_held['s']: vx -= VELOCITY_XY
-                if keys_held['d']: vy += VELOCITY_XY
-                if keys_held['a']: vy -= VELOCITY_XY
-                if keys_held['up']: vz -= VELOCITY_Z
-                if keys_held['down']: vz += VELOCITY_Z
-                if keys_held['right']: yaw_rate += YAW_RATE
-                if keys_held['left']: yaw_rate -= YAW_RATE
-
-            send_velocity(master, vx, vy, vz, yaw_rate)
-            time.sleep(0.1)
+        listener.start()
+        while not controls.stop_requested.is_set():
+            if not listener.is_alive():
+                raise MissionError("keyboard listener stopped unexpectedly")
+            vehicle._pump()
+            if controls.stop_requested.is_set():
+                break
+            send_velocity(vehicle, *controls.velocity())
+            # Service MAVLink while waiting rather than sending stale commands.
+            vehicle._pump_for(0.1)
     finally:
         listener.stop()
-        print("== Setting mode to LAND...")
-        master.set_mode('LAND')
+    vehicle._pump()
+    send_velocity(vehicle, 0, 0, 0, 0)
+    vehicle.finish()
 
-if __name__ == '__main__':
-    main()
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--connect", default="udpin:127.0.0.1:14550", help="SITL MAVLink endpoint")
+    parser.add_argument("--connect-timeout", type=positive_float, default=60.0)
+    parser.add_argument("--ready-timeout", type=positive_float, default=180.0)
+    parser.add_argument("--takeoff-alt", type=positive_float, default=3.0)
+    parser.add_argument("--takeoff-timeout", type=positive_float, default=60.0)
+    parser.add_argument("--end-timeout", type=positive_float, default=180.0)
+    parser.set_defaults(no_stream_setup=False, skip_arming_checks=False,
+                        loiter_seconds=0.0, end_action="land")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    # Lazy import lets regression tests and --help run without a keyboard/display.
+    try:
+        from pynput import keyboard
+    except ImportError as exc:
+        log(f"keyboard backend unavailable: {exc}", "err")
+        return 1
+    vehicle = SitlVehicle(args)
+    try:
+        run_teleop(vehicle, keyboard.Listener)
+    except KeyboardInterrupt:
+        log("interrupted", "warn")
+        vehicle.abort()
+        return 130
+    except Exception as exc:
+        log(f"teleoperation failed: {exc}", "err")
+        vehicle.abort()
+        return 1
+    finally:
+        vehicle.close()
+        if vehicle.master is not None:
+            vehicle.master.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
