@@ -345,10 +345,10 @@ nothing else is competing for the link.
 body-frame velocity setpoints while a key is held:
 
 ```bash
-python3 teleop_keyboard.py       # connects to udp:127.0.0.1:14550
+python3 teleop_keyboard.py       # connects to udpin:127.0.0.1:14550
 ```
 
-This is an experimental interactive SITL example. Its independent connection, arming, fixed-delay takeoff and landing commands lack the freshness and arrival checks in `sitl_mission.py`. The automated fake mission and regression suite cover the autonomous client.
+This interactive SITL example reuses the autonomous mission client's selected-autopilot connection, navigation readiness, arming, measured takeoff and confirmed LAND/disarm checks. It checks fresh heartbeat and position plus armed GUIDED state before each setpoint. The headless regression suite exercises keyboard state, target/mask, stale telemetry, unexpected listener failure and Esc landing behavior. Interactive keyboard/backend and actual ArduPilot behavior require separate SITL validation.
 
 | Key | Command |
 |---|---|
@@ -361,8 +361,8 @@ This is an experimental interactive SITL example. Its independent connection, ar
 
 It waits for a heartbeat, selects GUIDED, arms, commands a takeoff to 3 m, then
 sends `SET_POSITION_TARGET_LOCAL_NED` in `MAV_FRAME_BODY_NED` at 10 Hz. The
-`type_mask` is `0b0000011111000111`, which ignores position, acceleration, force
-and yaw, so only the velocity and yaw-rate fields are honoured. ArduPilot
+  `type_mask` is `0b0000010111000111`, which ignores position, acceleration
+  and yaw, so only the velocity and yaw-rate fields are honoured. ArduPilot
 accepts the body frame here and rotates the vector to earth coordinates itself
 (`GCS_MAVLink_Copter.cpp:980`), rather than expecting you to do it.
 
@@ -373,8 +373,8 @@ Worth knowing before you rely on it:
 - **Setpoints expire.** GUIDED drops an unrefreshed target after `GUID_TIMEOUT`
   (3 s), so the 10 Hz loop is what keeps the vehicle moving. Anything that blocks
   that loop for three seconds stops the aircraft.
-- **The takeoff is a fixed 7-second sleep**, not a wait for altitude. On a slow
-  start your first keypresses can arrive before the vehicle is airborne.
+  - Takeoff, readiness and landing confirmation are bounded by configurable
+    timeouts (`python3 teleop_keyboard.py --help`).
 - It reads keys through `pynput` and needs a real console; it will not work
   through a pipe or a non-interactive shell.
 

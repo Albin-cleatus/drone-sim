@@ -51,6 +51,16 @@ class TelemetryTests(unittest.TestCase):
             for key in ("loiter_min_alt_m", "loiter_mean_alt_m", "loiter_max_alt_m"):
                 self.assertIsNone(result[key])
 
+    def test_elapsed_time_must_not_go_backwards(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "trace.csv"
+            header = "mode,alt_rel_m,t_rel_s\n"
+            path.write_text(header + "GUIDED,3,1.250\nLOITER,3,1.250\nLOITER,3,1.251\n", encoding="utf-8")
+            self.assertEqual(summarize(path)["samples"], 3)
+            path.write_text(header + "GUIDED,3,1.250\nLOITER,3,1.249\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Elapsed time went backwards on CSV record 3"):
+                summarize(path)
+
     def test_malformed_rows_and_headers(self):
         invalid = ("mode,alt_rel_m,t_rel_s\n",
                    "mode,alt_rel_m,t_rel_s\nLOITER,5\n",
